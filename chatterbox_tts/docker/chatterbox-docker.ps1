@@ -141,10 +141,12 @@ function Sync-Code([string]$want) {
             Die "$Dir exists and isn't the Chatterbox repo. Pick another -Dir."
         }
         Info "Downloading Chatterbox-TTS-Server into $Dir"
-        # autocrlf=false keeps Linux line endings for the files copied into the container.
-        git -c core.autocrlf=false clone --quiet $RepoUrl $Dir
+        # Keep Linux line endings for the files copied into the container. Upstream's
+        # .gitattributes (text=auto) follows core.eol, so autocrlf alone isn't enough.
+        git -c core.autocrlf=false -c core.eol=lf clone --quiet $RepoUrl $Dir
         if ($LASTEXITCODE -ne 0) { Die "git clone failed." }
         git -C $Dir config core.autocrlf false
+        git -C $Dir config core.eol lf
     } else {
         git -C $Dir fetch --quiet origin
         if ($LASTEXITCODE -ne 0) { Die "git fetch failed." }
