@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import io
 import logging
 import re
@@ -25,7 +26,10 @@ DEFAULT_MAX_CHARS = 400
 
 MAX_QUEUE = 10            # pending messages per server
 VOICE_CHECK_SECONDS = 300
-TTS_TIMEOUT = 120         # seconds Chatterbox gets to generate one message
+# Seconds Chatterbox gets to generate one message. Generous, because a CPU-only
+# server can take longer than the speech itself.
+TTS_TIMEOUT_BASE = 60
+TTS_TIMEOUT_PER_CHAR = 0.5
 PLAYBACK_TIMEOUT = 600    # hard stop for a single clip
 
 # discord.py needs these for voice, and only looks for them when the bot starts.
@@ -37,12 +41,17 @@ CHANNEL_REF_RE = re.compile(r"<#(\d+)>|(\d{15,21})")
 
 
 def missing_voice_libraries() -> List[str]:
-    from discord import voice_client, voice_state
+    from discord import voice_client
+
+    try:  # discord.py 2.4+; older versions don't use davey at all
+        from discord import voice_state
+    except ImportError:
+        voice_state = None
 
     missing = []
     if not getattr(voice_client, "has_nacl", True):
         missing.append("PyNaCl")
-    if not getattr(voice_state, "has_dave", True):
+    if voice_state is not None and not getattr(voice_state, "has_dave", True):
         missing.append("davey")
     return missing
 
@@ -236,10 +245,18 @@ class ChatterboxTTS(commands.Cog):
         missing = missing_voice_libraries()
         if not missing:
             return await ctx.send("Voice support is already installed.")
+        if "davey" in missing and sys.version_info < (3, 9):
+            return await ctx.send(
+                "Discord voice needs the davey library, which requires Python 3.9 or newer, "
+                f"and this bot runs on Python {sys.version_info.major}.{sys.version_info.minor}. "
+                "Reinstall Red on a newer Python to use TTS."
+            )
         await ctx.send(f"Installing {' and '.join(missing)}. This takes a moment...")
         cmd = [sys.executable, "-m", "pip", "install", *VOICE_PACKAGES]
         async with ctx.typing():
-            result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+            result = await asyncio.get_running_loop().run_in_executor(
+                None, functools.partial(subprocess.run, cmd, capture_output=True, text=True)
+            )
         if result.returncode != 0:
             tail = (result.stderr or result.stdout).strip()[-1500:]
             return await ctx.send(
@@ -427,16 +444,17 @@ class ChatterboxTTS(commands.Cog):
             "output_format": "wav",
             "split_text": True,
         }
+        limit = TTS_TIMEOUT_BASE + TTS_TIMEOUT_PER_CHAR * len(text)
         try:
             async with self._session.post(
-                f"{url}/tts", json=payload, timeout=aiohttp.ClientTimeout(total=TTS_TIMEOUT)
+                f"{url}/tts", json=payload, timeout=aiohttp.ClientTimeout(total=limit)
             ) as resp:
                 if resp.status != 200:
                     body = await resp.text()
                     raise RuntimeError(f"Chatterbox returned HTTP {resp.status}: {body[:200]}")
                 return await resp.read()
         except asyncio.TimeoutError:
-            raise RuntimeError(f"Chatterbox took longer than {TTS_TIMEOUT}s to answer.") from None
+            raise RuntimeError(f"Chatterbox took longer than {limit:.0f}s to answer.") from None
         except aiohttp.ClientConnectionError:
             raise RuntimeError(
                 f"Couldn't reach Chatterbox at `{url}`. Is the server running?"
@@ -467,8 +485,10 @@ class ChatterboxTTS(commands.Cog):
                     f"Couldn't reach Chatterbox at `{url}`. Is the server running?"
                 ) from None
             except Exception as exc:
+                # Older server, or busy generating for another server. Try the voices
+                # folder this once, but don't remember the guess.
                 log.debug("Couldn't look up %s on the server: %s", VOICE_FILE, exc)
-                mode, name = "predefined", VOICE_FILE  # older servers: try the voices folder
+                return {"voice_mode": "predefined", "predefined_voice_id": VOICE_FILE}
             if mode is None:
                 raise RuntimeError(
                     f"The Chatterbox server doesn't have `{VOICE_FILE}`. "
