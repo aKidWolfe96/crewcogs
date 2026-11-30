@@ -73,7 +73,7 @@ Reads messages out loud in voice chat using your own [Chatterbox TTS server](htt
 
 The first start downloads the model, so give it a few minutes. When it's ready, the script prints the exact `[p]ttsset url` command to run. Other commands: `status`, `logs`, `restart`, `down` and `update`. Use `help` (Windows) or `--help` to see every option (port, install folder, GPU type).
 
-**2. Install the cog** (the bot host needs `ffmpeg`):
+**2. Install the cog** (the bot host needs `ffmpeg`). If `[p]tts` says voice isn't set up, run `[p]ttsset installvoice` and restart the bot. That installs PyNaCl and davey, which discord.py needs for voice.
 
 ```bash
 [p]cog install crewcogs chatterbox_tts
