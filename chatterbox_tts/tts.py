@@ -2,6 +2,8 @@ import asyncio
 import io
 import logging
 import re
+import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -26,9 +28,28 @@ VOICE_CHECK_SECONDS = 300
 TTS_TIMEOUT = 120         # seconds Chatterbox gets to generate one message
 PLAYBACK_TIMEOUT = 600    # hard stop for a single clip
 
+# discord.py needs these for voice, and only looks for them when the bot starts.
+VOICE_PACKAGES = ["PyNaCl>=1.5.0,<1.6", "davey>=0.1.0"]
+
 CUSTOM_EMOJI_RE = re.compile(r"<a?:(\w+):\d+>")
 LINK_RE = re.compile(r"https?://\S+")
 CHANNEL_REF_RE = re.compile(r"<#(\d+)>|(\d{15,21})")
+
+
+def missing_voice_libraries() -> List[str]:
+    from discord import voice_client, voice_state
+
+    missing = []
+    if not getattr(voice_client, "has_nacl", True):
+        missing.append("PyNaCl")
+    if not getattr(voice_state, "has_dave", True):
+        missing.append("davey")
+    return missing
+
+
+def voice_install_command() -> str:
+    packages = " ".join(f'"{p}"' for p in VOICE_PACKAGES)
+    return f'"{sys.executable}" -m pip install {packages}'
 
 
 def _strip_suffix(text: str, suffix: str) -> str:
@@ -92,6 +113,13 @@ class ChatterboxTTS(commands.Cog):
 
     async def cog_load(self):
         self._session = aiohttp.ClientSession()
+        missing = missing_voice_libraries()
+        if missing:
+            log.warning(
+                "Voice won't work: %s not installed in Red's environment. "
+                "Run [p]ttsset installvoice, or stop the bot and run\n    %s\nthen start it again.",
+                " and ".join(missing), voice_install_command(),
+            )
 
     async def cog_unload(self):
         workers = [t for t in self._workers.values() if not t.done()]
@@ -129,6 +157,10 @@ class ChatterboxTTS(commands.Cog):
           `[p]tts <text>` - speaks in your current voice channel
           `[p]tts #channel <text>` - speaks in that voice channel (mention or ID)
         """
+        missing = missing_voice_libraries()
+        if missing:
+            return await self._send_voice_setup_help(ctx, missing)
+
         if channel is None:
             if not ctx.author.voice or not isinstance(ctx.author.voice.channel, discord.VoiceChannel):
                 return await ctx.send(
@@ -197,6 +229,42 @@ class ChatterboxTTS(commands.Cog):
             f"**Max length:** {await self.config.max_chars()} characters\n"
             f"**Voice:** `{VOICE_FILE}`"
         )
+
+    @ttsset.command(name="installvoice")
+    async def ttsset_installvoice(self, ctx: commands.Context):
+        """Install PyNaCl and davey (needed for voice) into Red's own environment."""
+        missing = missing_voice_libraries()
+        if not missing:
+            return await ctx.send("Voice support is already installed.")
+        await ctx.send(f"Installing {' and '.join(missing)}. This takes a moment...")
+        cmd = [sys.executable, "-m", "pip", "install", *VOICE_PACKAGES]
+        async with ctx.typing():
+            result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            tail = (result.stderr or result.stdout).strip()[-1500:]
+            return await ctx.send(
+                "The install failed. Stop the bot and run this yourself:\n"
+                f"```\n{voice_install_command()}\n```\n```\n{tail}\n```"
+            )
+        await ctx.send(
+            f"Installed. Now **restart the bot** (`{ctx.clean_prefix}restart`, or stop and start it). "
+            f"A `{ctx.clean_prefix}reload` isn't enough: discord.py only checks for these at startup."
+        )
+
+    async def _send_voice_setup_help(self, ctx, missing):
+        what = " and ".join(missing)
+        if await self.bot.is_owner(ctx.author):
+            await ctx.send(
+                f"Voice isn't set up on this bot: discord.py needs **{what}**.\n"
+                f"Run `{ctx.clean_prefix}ttsset installvoice`, then restart the bot. "
+                "Or stop the bot and run this yourself:\n"
+                f"```\n{voice_install_command()}\n```"
+            )
+        else:
+            await ctx.send(
+                f"Voice isn't set up on this bot yet ({what} missing). "
+                f"Ask the bot owner to run `{ctx.clean_prefix}ttsset installvoice`."
+            )
 
     # ------------------------------------------------------------------ worker
 
